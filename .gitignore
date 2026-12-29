@@ -1,0 +1,6 @@
+output/
+__pycache__/
+*.rom
+*.bin
+pointer.txt
+U305-upstream.zip

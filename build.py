@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+'''Build the qualified lower-half-only A2620 V8 from exact user-owned V7 data.
+Uses only Python 3 and project-created code templates.
+'''
+from pathlib import Path
+from collections import defaultdict
+import hashlib, sys, os, argparse
+from payloads import BOOTSTRAP, MENU_TEMPLATE, RESTORE
+
+ROM=0xf80000; CHIP=0x60000; START=0x4800; END=0x7f70
+BASE_SHA1='41f518cb41c1dc1fcc63638320676af54969010c'
+CODE_SHA256='25dda9fd139169b28a1436d89b6d8807beb61a2362ddbabffbd9e84cf2bcec3c'
+
+def encode(b):
+    out=bytearray();l=bytearray();d=defaultdict(list);i=0
+    def flush():
+        if l:out.append(len(l));out.extend(l);l.clear()
+    while i<len(b):
+        n=0;o=0
+        # All matches use distances < 32768 and output lengths 4..130.
+        for j in reversed(d[b[i:i+3]]):
+            k=min(3,len(b)-i)
+            if k<3:continue
+            while k<130 and i+k<len(b) and b[j+k]==b[i+k]:k+=1
+            if k>n:n=k;o=i-j
+        if n>=4:
+            flush();out.append(0x80|(n-3));out.extend(o.to_bytes(2,'big'))
+            for pos in range(i,i+n):d[b[pos:pos+3]].append(pos)
+            i+=n
+        else:
+            l.append(b[i]);d[b[i:i+3]].append(i);i+=1
+            if len(l)==127:flush()
+    flush();out.append(0);return bytes(out)
+
+def decode(src,expected):
+    # Independent reference, strict bounds, exact consumed bytes.
+    a=bytearray();i=0
+    while i<len(src):
+        t=src[i];i+=1
+        if not t:
+            if i!=len(src) or len(a)!=expected:raise ValueError('bad end')
+            return bytes(a)
+        if not t&0x80:
+            if i+t>len(src) or len(a)+t>expected:raise ValueError('literal bounds')
+            a+=src[i:i+t];i+=t
+        else:
+            n=(t&0x7f)+3
+            if i+2>len(src) or len(a)+n>expected:raise ValueError('match bounds')
+            off=int.from_bytes(src[i:i+2],'big');i+=2
+            if not 0<off<=len(a):raise ValueError('match offset')
+            for _ in range(n):a.append(a[-off])
+    raise ValueError('no terminator')
+
+def sha(b):return hashlib.sha256(b).hexdigest()
+
+def build(orig,out,pointer):
+    if not __debug__: raise RuntimeError("Run without -O: assertions enforce ROM safety.")
+    assert len(orig)==65536 and hashlib.sha1(orig).hexdigest()==BASE_SHA1
+    assert orig[END:]==b'\xff'*(65536-END)
+    assert orig[0x11e:0x124]==bytes.fromhex('207c01000000')
+    assert orig[0xc6:0xce]==bytes.fromhex('4efb0170000000be')
+    assert orig[0x1f4:0x1fc]==bytes.fromhex('207c000601fc4ed0')
+    assert orig[0x266:0x26c]==bytes.fromhex('22390000ffff')
+    # Keep physical delays original V7; retain old version header in packed data unless it is intentionally changed.
+    tail=bytearray(orig[START:END]);assert tail[0x746c-START:0x747c-START]==b'07/15/91 14:41\n\0'
+    tail[0x746c-START:0x747c-START]=b'V8.0 RC8\n\0'+b'\0'*6
+    # Exact original menus-only code/data reclaim, tied to pinned V7 SHA.
+    assert orig[0x5992:0x5996]==bytes.fromhex('4e560000')
+    assert orig[0x59ee:0x59f2]==bytes.fromhex('4e560000')
+    assert orig[0x5a58:0x5a5c]==bytes.fromhex('4e560000')
+    assert orig[0x5834:0x583a]==bytes.fromhex('4eb9000659ee')
+    assert orig[0x5846:0x584c]==bytes.fromhex('4eb900065a58')
+    assert orig[0x585e:0x5864]==bytes.fromhex('4eb900065aa8')
+    assert orig[0x56fc:0x5702]==bytes.fromhex('0c86000000bf')
+    assert orig[0x5706:0x570c]==bytes.fromhex('0c86000000ef')
+    def patch(off,b):tail[off-START:off-START+len(b)]=b
+    patch(0x5992,bytes(0x5aa8-0x5992))
+    for off in (0x5992,0x59ee,0x5a58):patch(off,bytes.fromhex('4e75'))
+    patch(0x7b90,bytes(864)) # reclaimed bitmap region, writable UI_MODE at first word
+    assert orig[0x559e:0x55a4]==bytes.fromhex('4eb9000659ee')
+    patch(0x559e,bytes.fromhex('4eb900065992')) # initial old image calls are inert
+    assert orig[0x58b8:0x58c0]==bytes.fromhex('4e56000048e73800')
+    patch(0x5700,bytes.fromhex('009f'));patch(0x570a,bytes.fromhex('01df'))
+    assert orig[0x5712:0x5716]==bytes.fromhex('43f2aa00')
+    assert orig[0x5712:0x571c]==bytes.fromhex('43f2aa0020092200e981')
+    patch(0x5712,bytes.fromhex('220ac2fc00194e714e71')) # index*25 pixel pitch
+    assert orig[0x5726:0x5728]==bytes.fromhex('7058')
+    patch(0x5726,bytes.fromhex('7054')) # y upper exclusive 84
+    assert orig[0x577c:0x5782]==bytes.fromhex('4a8b660000de')
+    packed=encode(bytes(tail));assert decode(packed,len(tail))==tail
+    expected_sum=sum(int.from_bytes(tail[i:i+2],'big') for i in range(0,len(tail),2))&65535
+    code=BOOTSTRAP;assert len(code)==864 and sha(code)==CODE_SHA256
+    vo=(START+len(packed)+1)&~1
+    assert len(MENU_TEMPLATE)==3160 and MENU_TEMPLATE[0xb96:0xbd6]==bytes(64)
+    diag=MENU_TEMPLATE[:0xb96]+pointer+MENU_TEMPLATE[0xbd6:];assert len(diag)==3160 and sha(diag)=='b03ac98d80090b14901b189fedd321c2218025281dd93b100819bd854ad47ee4'
+    do=(vo+len(code)+1)&~1
+    ro=(do+len(diag)+1)&~1
+    out=Path(out).resolve();out.mkdir(parents=True,exist_ok=True)
+    (out/'packed-layout.inc').write_text(f'.equ PACKED_START, 0x{ROM+START:x}\n.equ PACKED_END, 0x{ROM+START+len(packed):x}\n.equ DEST_START, 0x{CHIP+START:x}\n.equ DEST_END, 0x{CHIP+END:x}\n.equ RESTORE_SUM, 0x{expected_sum:x}\n.equ MENU_HIGH_ADDR, 0x{ROM+do+0x4ae:x}\n.equ MENU_POST_ADDR, 0x{ROM+do+0x43c:x}\n.equ MENU_INFO_ADDR, 0x{ROM+do:x}\n.equ UI_NORMAL_ADDR, 0x{ROM+do+0x7bc:x}\n.equ UI_PRESSED_ADDR, 0x{ROM+do+0x7c0:x}\n.equ UI_CLEANUP_ADDR, 0x{ROM+do+0xaaa:x}\n.equ UI_CURSOR_ADDR, 0x{ROM+do+0xb30:x}\n.equ UI_RELEASE_ADDR, 0x{ROM+do+0x886:x}\n')
+    # For exact validated V7, reconstructed layout has fixed offsets. The
+    # project-only decoder payload was assembled once against this layout.
+    assert (vo,do,ro,expected_sum)==(0x6ea4,0x7204,0x7e5c,0xdb8d)
+    restore=RESTORE;assert len(restore)==388 and sha(restore)=='dcba71f0891e61a10195ce8daf9f8ef3c024d22503355221aa9167de3230dc72'
+    assert ro+len(restore)<=0x8000
+    rom=bytearray(orig);rom[START:0x8000]=b'\xff'*(0x8000-START)
+    rom[START:START+len(packed)]=packed;rom[vo:vo+len(code)]=code;rom[do:do+len(diag)]=diag;rom[ro:ro+len(restore)]=restore
+    rom[0x11e:0x124]=bytes.fromhex('4ef9')+(ROM+vo).to_bytes(4,'big')
+    assert rom[0xc6:0xce]==orig[0xc6:0xce] and rom[0x124:0x138]==orig[0x124:0x138]
+    assert orig[0x561a:0x5620]==bytes.fromhex('97cb42aeffec')
+    menu_patch=bytes.fromhex('4eb9')+(ROM+do).to_bytes(4,'big')
+    assert orig[0x19e:0x1a4]==bytes.fromhex('0c8700000002') and orig[0x1b2:0x1b8]==bytes.fromhex('207c00f80000')
+    assert orig[0x66f2:0x66f8]==bytes.fromhex('4eb90006683a')
+    rom[0x19e:0x1a4]=bytes.fromhex('4ef9')+(ROM+do+0x416).to_bytes(4,'big')
+    assert orig[0x6060:0x6066]==bytes.fromhex('4eb9000663f4')
+    # JMP decoder replacing MOVEA.L; original final JMP unused.
+    rom[0x1f4:0x1fa]=bytes.fromhex('4ef9')+(ROM+ro).to_bytes(4,'big')
+    assert rom[0x8000:]==b'\xff'*32768
+    assert rom[0x266:0x26c]==orig[0x266:0x26c]
+    assert all(START<=i<0x8000 or 0x11e<=i<0x124 or 0x1f4<=i<0x1fa or 0x561a<=i<0x5620 or 0x19e<=i<0x1a4  for i in range(65536) if orig[i]!=rom[i])
+    assert len(rom)==65536 and sha(rom)=='5337c115c977fff296ead16405e10ab0c5a49f22135f22bffa557866284c51cc'
+    # Simulate V7 original ROM copy to CHIP and decompression from ROM,
+    # including no overlap even though low CHIP initially holds packed bytes.
+    chip=bytearray(0x80000);chip[CHIP:CHIP+END]=rom[:END]
+    chip[CHIP+START:CHIP+END]=decode(bytes(rom[START:START+len(packed)]),END-START)
+    chip[CHIP+0x11e:CHIP+0x124]=orig[0x11e:0x124];chip[CHIP+0x1f4:CHIP+0x1fa]=orig[0x1f4:0x1fa]
+    expected=bytearray(orig[:END]);expected[START:END]=tail;expected[0x561a:0x5620]=menu_patch;chip[CHIP+0x561a:CHIP+0x5620]=menu_patch
+    for lo,hi in ((0x19e,0x1a4),):chip[CHIP+lo:CHIP+hi]=orig[lo:hi]
+    high_patch=bytes.fromhex('4eb9')+(ROM+do+0x4ae).to_bytes(4,'big')
+    chip[CHIP+0x66f2:CHIP+0x66f8]=high_patch;expected[0x66f2:0x66f8]=high_patch
+    post_patch=bytes.fromhex('4eb9')+(ROM+do+0x43c).to_bytes(4,'big')
+    chip[CHIP+0x6060:CHIP+0x6066]=post_patch;expected[0x6060:0x6066]=post_patch
+    for off,sym,opc in [(0x59ee,0x7bc,'4ef9'),(0x5a58,0x7c0,'4ef9'),(0x585e,0xaaa,'4eb9'),(0x58b8,0xb30,'4ef9'),(0x577c,0x886,'4ef9')]:
+        data=bytes.fromhex(opc)+(ROM+do+sym).to_bytes(4,'big');chip[CHIP+off:CHIP+off+6]=data;expected[off:off+6]=data
+    assert chip[CHIP:CHIP+END]==expected
+    (out/'patched-monitor.bin').write_bytes(expected)
+    (out/'menu_patch.bin').write_bytes(menu_patch)
+    # Packed and original region strictly in lower half; no encoded stream overlaps bootstrap.
+    assert START+len(packed)<=vo and vo+len(code)<=do and do+len(diag)<=ro and ro+len(restore)<=0x8000
+    files={'A2620-V8.0-RC8-Combined.rom':rom,'A2620-V8.0-RC8-U4-390282-08-ODD.bin':rom[1::2],'A2620-V8.0-RC8-U5-390283-08-EVEN.bin':rom[::2]}
+    check=bytearray(65536);check[1::2]=files['A2620-V8.0-RC8-U4-390282-08-ODD.bin'];check[::2]=files['A2620-V8.0-RC8-U5-390283-08-EVEN.bin'];assert check==rom
+    for n,b in files.items():(out/n).write_bytes(b)
+    (out/'SHA256SUMS.txt').write_text(''.join(f'{sha(b)}  {n}\n' for n,b in files.items()))
+    (out/'restored-tail.bin').write_bytes(tail)
+    (out/'packed-tail.bin').write_bytes(packed)
+    print(f'V7 tail $%04X-$%04X: %d bytes -> %d bytes; word sum $%04X' %(START,END-1,len(tail),len(packed),expected_sum))
+    print(f'Packed data $%04X-$%04X, V8 bootstrap $%04X-$%04X, restore $%04X-$%04X ({len(restore)} B), free %d B' %(START,START+len(packed)-1,vo,vo+len(code)-1,ro,ro+len(restore)-1,0x8000-ro-len(restore)))
+    print('Exact patched monitor tail restoration; only pinned menu functions, bitmaps, hitbox, version modified; all upper bytes FF.')
+    print((out/'SHA256SUMS.txt').read_text(),end='')
+def read_pointer(path):
+    raw=Path(path).read_bytes()
+    if len(raw)==64:
+        data=raw
+    else:
+        text=raw.decode('ascii').replace('\r','')
+        lines=text.splitlines()
+        assert 'OFFSET FFFE FFFF' in lines and 'COLORS 0E44 0000 0EEA' in lines, 'Expected standard OS 2.x hotspot and colors'
+        start=lines.index('SPRITE')+1
+        words=[int(w,16) for line in lines[start:] for w in line.split()]
+        assert len(words)==36, 'Unexpected PointerMatrix length'
+        data=b''.join(w.to_bytes(2,'big') for w in words[2:34])
+    assert len(data)==64 and sha(data)=='e31b9a3113be4e63ca6e9ff2e263b38d8f7d3faa699eac9281c215fe56e93c35', 'Pointer asset differs from the qualified OS 2.x default'
+    return data
+
+if __name__=='__main__':
+    ap=argparse.ArgumentParser(description='Build A2620 V8 from your authorized Commodore V7 and local OS 2.x pointer data.')
+    inp=ap.add_mutually_exclusive_group(required=True)
+    inp.add_argument('--v7',type=Path,help='Combined V7 65536-byte ROM')
+    inp.add_argument('--odd',type=Path,help='U4 390282-07 odd EPROM dump (requires --even)')
+    ap.add_argument('--even',type=Path,help='U5 390283-07 even EPROM dump')
+    ap.add_argument('--pointer',type=Path,required=True,help='Output from PointerDump or 64-byte sprite matrix')
+    ap.add_argument('--output',type=Path,default=Path('output'))
+    args=ap.parse_args()
+    if args.v7:
+        if args.even:ap.error('--even requires --odd')
+        orig=args.v7.read_bytes()
+    else:
+        if not args.even:ap.error('--odd requires --even')
+        odd,even=args.odd.read_bytes(),args.even.read_bytes()
+        assert len(odd)==len(even)==32768
+        orig=bytearray(65536);orig[1::2]=odd;orig[::2]=even;orig=bytes(orig)
+    build(orig,args.output,read_pointer(args.pointer))
