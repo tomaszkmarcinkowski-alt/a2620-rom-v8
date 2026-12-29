@@ -21,7 +21,7 @@ A firmware upgrade for the Commodore A2620 68020 accelerator. It pairs Dave Hayn
 
 ## Hardware requirements
 
-A2620 with **Dave Haynie's modified U305** and original U304. With NORAM (J303) closed, the modified U305 maps 2 or 4 MiB of local FastRAM above 16 MiB. **Do not use the NORAM-closed mode with the stock U305**: the ROM cannot reliably distinguish that configuration in software. Relocated local RAM is unavailable to 24-bit Zorro II DMA; DMA controllers must use compatible memory/bounce buffers. Leave other jumpers unchanged.
+A2620 with **Dave Haynie's modified U305** and original U304. With NORAM (J303) closed, the modified U305 maps 2 or 4 MiB of local FastRAM above 16 MiB. **Do not use the NORAM-closed mode with the stock U305**: the ROM cannot reliably distinguish that configuration in software. Relocated local RAM above 16 MiB is not accessible to 24-bit Zorro II DMA. This matters when using DMA-capable SCSI controllers: transfers must use DMA-accessible memory (or bounce buffers provided by a compatible driver), not the relocated RAM directly. Programmed-I/O (PIO) IDE controllers do not use DMA, so their disk transfers are unaffected by this addressing restriction. Leave other jumpers unchanged.
 
 The A2630 shares the Commodore V7 ROM, so compatibility of its ordinary boot/menu path is expected and has been exercised in emulation, but not certified on a physical A2630. Apart from the improved menu the upgrade brings less benefit on A2630: its memory is not readily relocated with the A2620 PAL modification. Never install an A2620 U305 image in an A2630.
 
