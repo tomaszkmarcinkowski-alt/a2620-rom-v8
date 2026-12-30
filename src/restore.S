@@ -10,7 +10,7 @@ restore:
         lea     PACKED_END,%a3
         lea     DEST_START,%a1
         lea     DEST_END,%a2
-        bra.s   next
+        bra.w   next
 fail:
         movem.l (%sp)+,%d0-%d1/%a0-%a4
         move.w  (%sp)+,%sr
@@ -24,7 +24,7 @@ stock_handoff:
         jmp     0xf80124
 next:
         cmpa.l  %a3,%a0
-        bhs.s   fail
+        bhs.w   fail
         moveq   #0,%d0
         move.b  (%a0)+,%d0
         beq.s   finish
@@ -32,40 +32,54 @@ next:
         subq.w  #1,%d0
 literal:
         cmpa.l  %a3,%a0
-        bhs.s   fail
+        bhs.w   fail
         cmpa.l  %a2,%a1
-        bhs.s   fail
+        bhs.w   fail
         move.b  (%a0)+,(%a1)+
         dbra    %d0,literal
-        bra.s   next
+        bra.w   next
 match:
-        andi.w  #0x7f,%d0
-        addq.w  #2,%d0
-        cmpa.l  %a3,%a0
-        bhs.s   fail
+        /* Three match token classes: 8/12/16-bit backward distance. */
         moveq   #0,%d1
+        cmpi.b  #0xa0,%d0
+        blo.s   match_short
+        cmpi.b  #0xe0,%d0
+        bhs.s   match_long
+        subi.b  #0xa0,%d0
+        move.w  %d0,%d1
+        lsr.w   #2,%d1
+        lsl.w   #8,%d1
+        andi.w  #3,%d0
+        bra.s   match_count
+match_long:
+        cmpa.l  %a3,%a0
+        bhs.w   fail
         move.b  (%a0)+,%d1
         lsl.w   #8,%d1
+match_short:
+        andi.w  #0x1f,%d0
+match_count:
+        addq.w  #2,%d0
         cmpa.l  %a3,%a0
-        bhs.s   fail
+        bhs.w   fail
         move.b  (%a0)+,%d1
         movea.l %a1,%a4
         suba.l  %d1,%a4
         cmpa.l  #DEST_START,%a4
-        blo.s   fail
+        blo.w   fail
         cmpa.l  %a1,%a4
-        bhs.s   fail
+        bhs.w   fail
 matchcopy:
         cmpa.l  %a2,%a1
-        bhs.s   fail
+        bhs.w   fail
         move.b  (%a4)+,(%a1)+
         dbra    %d0,matchcopy
-        bra.s   next
+        bra.w   next
 finish:
         cmpa.l  %a3,%a0
-        bne.s   fail
+        bne.w   fail
         cmpa.l  %a2,%a1
-        bne.s   fail
+        bne.w   fail
         lea     DEST_START,%a1
         move.w  #(DEST_END-DEST_START)/2-1,%d0
         moveq   #0,%d1

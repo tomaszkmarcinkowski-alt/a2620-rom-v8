@@ -1,4 +1,4 @@
-/* V8.0 RC8 menu-only diagnostics, called after original button drawing.
+/* V8.0 RC9 menu-only diagnostics, called after original button drawing.
  * Original monitor state/table/framebuffer copied/decompressed in Chip.
  * Read-only metadata; writes only reserved text rows of menu framebuffer.
  */
@@ -75,22 +75,55 @@ fpu_draw:
         bsr.w   line
         moveq   #21,%d0
         lea     ks_unknown(%pc),%a0
+        /* A 256 KiB Kickstart header at FC0000 is directly visible
+           even while the A26x0 ROM overlays the 512 KiB header.
+           Render the actual numeric words without any version list. */
+        cmpi.l  #0x40000,0xffffec
+        bne.s   ks512
+        cmpi.w  #0x4ef9,0xfc0002
+        bne.w   ks_draw
+        cmpi.w  #0x1111,0xfc0000
+        beq.s   ks256_header
+        cmpi.w  #0x1114,0xfc0000
+        bne.w   ks_draw
+ks256_header:
+        move.l  0xfc000c,%d4
+        move.l  %d4,%d0
+        swap    %d0
+        tst.w   %d0
+        beq.w   ks_draw
+        cmpi.w  #255,%d0
+        bhi.w   ks_draw
+        moveq   #21,%d0
+        lea     ks_prefix(%pc),%a0
+        bsr.w   line
+        move.l  %d4,%d0
+        swap    %d0
+        bsr.w   dec16
+        moveq   #46,%d1
+        bsr.w   glyph
+        move.l  %d4,%d0
+        bsr.w   dec16
+        bra.s   ks_done
+ks512:
         cmpi.l  #0x80000,0xffffec
-        bne.s   ks_draw
+        bne.w   ks_draw
         cmpi.l  #0x000b927c,0xffffe8
         bne.s   check323
         cmpi.l  #0x22402228,0xf90000
-        bne.s   ks_draw
+        bne.w   ks_draw
         lea     ks204(%pc),%a0
         bra.s   ks_draw
 check323:
         cmpi.l  #0x7032217b,0xffffe8
-        bne.s   ks_draw
+        bne.w   ks_draw
         cmpi.l  #0x00586e00,0xf90000
-        bne.s   ks_draw
+        bne.w   ks_draw
         lea     ks323(%pc),%a0
 ks_draw:
+        moveq   #21,%d0
         bsr.w   line
+ks_done:
         moveq   #22,%d0
         lea     rom_ver(%pc),%a0
         bsr.w   line
@@ -143,7 +176,7 @@ ram_space_ok:
         bsr.w   line
         bsr.s   hex8
         moveq   #45,%d1
-        bsr.s   glyph
+        bsr.w   glyph
         move.l  %d5,%d4
         bsr.s   hex8
         bra.s   exit
@@ -180,6 +213,27 @@ chars:  moveq   #0,%d1
         bsr.s   glyph
         bra.s   chars
 endline:rts
+/* Unsigned decimal word, no leading zeros; glyph preserves the count. */
+dec16:
+        andi.l  #0xffff,%d0
+        moveq   #0,%d6
+dec_push:
+        divu.w  #10,%d0
+        swap    %d0
+        move.w  %d0,-(%sp)
+        swap    %d0
+        andi.l  #0xffff,%d0
+        addq.w  #1,%d6
+        tst.w   %d0
+        bne.s   dec_push
+dec_pop:
+        moveq   #0,%d1
+        move.w  (%sp)+,%d1
+        addi.b  #48,%d1
+        bsr.s   glyph
+        subq.w  #1,%d6
+        bne.s   dec_pop
+        rts
 hex8:   moveq   #7,%d6
 hexloop:rol.l   #4,%d4
         moveq   #15,%d1
@@ -219,10 +273,11 @@ fpu881: .asciz "FPU: 68881"
         .zero 9
 fpu882: .asciz "FPU: 68882"
         .zero 9
+ks_prefix: .asciz "Kickstart: "
 ks204: .asciz "Kickstart: 37.175"
 ks323: .asciz "Kickstart: 47.115"
 ks_unknown: .asciz "Kickstart: version unknown"
-rom_ver: .asciz "CPU Card ROM: V8.0 RC8"
+rom_ver: .asciz "CPU Card ROM: V8.0 RC9"
 ram2: .asciz "32-bit FastRAM: 2 MiB Zorro II $"
 ram4: .asciz "32-bit FastRAM: 4 MiB Zorro II $"
 ram2h: .asciz "32-bit FastRAM: 2 MiB non-Zorro II $"
